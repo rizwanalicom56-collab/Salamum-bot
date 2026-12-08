@@ -36,13 +36,33 @@ def get_groq_key():
     return key
 
 
+def fetch_available_models(api_key):
+    try:
+        r = requests.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=15,
+        )
+        r.raise_for_status()
+        items = r.json().get("data", [])
+        model_ids = [m.get("id") for m in items if m.get("id")]
+        # Prefer chat/instant/versatile models first
+        preferred = sorted(
+            model_ids,
+            key=lambda mid: (
+                0 if "instant" in mid else
+                1 if "versatile" in mid else
+                2 if "llama" in mid else
+                3
+            ),
+        )
+        return preferred
+    except Exception:
+        return []
+
+
 def groq_brain(prompt_text):
     url = "https://api.groq.com/openai/v1/chat/completions"
-    models_to_try = [
-        "llama-3.1-8b-instant",
-        "llama-3.3-70b-versatile",
-        "gemma2-9b-it",
-    ]
     last_error = "Unknown Groq error"
 
     for _ in range(len(GROQ_KEYS)):
@@ -52,16 +72,27 @@ def groq_brain(prompt_text):
             "Content-Type": "application/json",
         }
 
-        for model_name in models_to_try:
+        models_to_try = fetch_available_models(api_key)
+        if not models_to_try:
+            models_to_try = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]
+
+        for model_name in models_to_try[:5]:
             payload = {
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt_text}],
+                "temperature": 0.7,
             }
             try:
                 r = requests.post(url, headers=headers, json=payload, timeout=25)
-                if r.status_code == 404:
-                    last_error = f"404 on model '{model_name}': {r.text[:200]}"
+                if r.status_code in (400, 404):
+                    detail = ""
+                    try:
+                        detail = r.json().get("error", {}).get("message", r.text[:180])
+                    except Exception:
+                        detail = r.text[:180]
+                    last_error = f"{r.status_code} on '{model_name}': {detail}"
                     continue
+
                 r.raise_for_status()
                 res_json = r.json()
                 return res_json["choices"][0]["message"]["content"].strip()
