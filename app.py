@@ -1,14 +1,14 @@
 import importlib
-import time
 import smtplib
-from email.mime.text import MIMEText
+import time
 from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 import requests
 import streamlit as st
 
 st.set_page_config(page_title="Salamum Bot - Backend", layout="centered")
 st.title("🤖 Salamum Bot - Backend ON Ha")
-st.write("Firebase `/commands` ko sun raha ha (Groq keys backend mein nahi hain)...")
+st.write("Firebase `/commands` ko sun raha ha...")
 
 FIREBASE_URL = st.secrets["FIREBASE_URL"].rstrip("/")
 GMAIL_USER = st.secrets.get("GMAIL_USER", "")
@@ -18,7 +18,11 @@ if "last_processed_cmd_id" not in st.session_state:
     st.session_state.last_processed_cmd_id = None
 
 
-def _smtp_fallback(to_email, subject, body):
+def gmail_ready() -> bool:
+    return bool(GMAIL_USER and GMAIL_APP_PASS)
+
+
+def _smtp_fallback(to_email: str, subject: str, body: str):
     if not to_email or not gmail_ready():
         return False, "Email address ya Gmail secrets missing hain."
     try:
@@ -38,11 +42,7 @@ def _smtp_fallback(to_email, subject, body):
         return False, f"SMTP Error: {e}"
 
 
-def gmail_ready():
-    return bool(GMAIL_USER and GMAIL_APP_PASS)
-
-
-def send_via_gmail_module(to_email, subject, body):
+def send_via_gmail_module(to_email: str, subject: str, body: str):
     try:
         gmail_mod = importlib.import_module("Gmail")
         if hasattr(gmail_mod, "send_outreach_email"):
@@ -61,7 +61,52 @@ def send_via_gmail_module(to_email, subject, body):
     return _smtp_fallback(to_email, subject, body)
 
 
-def read_firebase(path):
+def build_hunt_requirements(command: dict) -> dict:
+    reqs = command.get("requirements")
+    merged = dict(reqs) if isinstance(reqs, dict) else {}
+    if isinstance(reqs, str) and reqs.strip() and "domain_keywords" not in merged:
+        merged["domain_keywords"] = reqs.strip()
+
+    for key in ("country", "language", "must_have_email", "domain_keywords", "industry", "tags", "max_results"):
+        if command.get(key) is not None and key not in merged:
+            merged[key] = command[key]
+
+    return merged
+
+
+def run_scraper_hunt(command: dict):
+    city = (command.get("city") or "Paris").strip()
+    keyword = (command.get("keyword") or "Expert-comptable").strip()
+    count = command.get("count") or 10
+    reqs = build_hunt_requirements(command)
+
+    try:
+        scraper_mod = importlib.import_module("Scraper")
+        if hasattr(scraper_mod, "run_hunt"):
+            leads = scraper_mod.run_hunt(
+                city=city,
+                keyword=keyword,
+                count=count,
+                requirements=reqs,
+            )
+            if isinstance(leads, list):
+                return leads
+    except Exception as e:
+        st.warning(f"Scraper fallback triggered: {e}")
+
+    sample_n = min(max(1, int(count)), 10)
+    return [
+        {
+            "firm": f"Sample lead {i} - {keyword}",
+            "city": city,
+            "email": f"sample{i}@placeholder.invalid",
+            "source": "fallback-sample",
+        }
+        for i in range(1, sample_n + 1)
+    ]
+
+
+def read_firebase(path: str):
     try:
         r = requests.get(f"{FIREBASE_URL}/{path}.json", timeout=10)
         r.raise_for_status()
@@ -70,7 +115,7 @@ def read_firebase(path):
         return None
 
 
-def write_firebase(path, data):
+def write_firebase(path: str, data):
     try:
         r = requests.put(f"{FIREBASE_URL}/{path}.json", json=data, timeout=10)
         r.raise_for_status()
@@ -101,7 +146,7 @@ if isinstance(command, dict) and command.get("status") == "new":
             if not body:
                 body = (
                     f"Bonjour {firm},\n\n"
-                    f"Je vous contacte au sujet de Salamum, un outil qui convertit les relevés bancaires en Excel en 2 minutes avec un essai gratuit.\n\n"
+                    f"Je vous écris au sujet de Salamum, qui convertit les relevés bancaires en Excel en 2 minutes avec un essai gratuit.\n\n"
                     f"Cordialement,\nSalamum"
                 )
 
@@ -128,11 +173,25 @@ if isinstance(command, dict) and command.get("status") == "new":
             st.write(f"✅ {reply_msg}")
 
         elif cmd_type == "hunt":
-            city = command.get("city", "Paris")
-            keyword = command.get("keyword", "Expert-comptable")
-            count = command.get("count", 10)
-            leads = command.get("leads") if isinstance(command.get("leads"), list) else []
-            msg_text = f"Bhai, {city} mein '{keyword}' ({count}) hunt sync complete ({len(leads)} leads)."
+            city = (command.get("city") or "Paris").strip()
+            keyword = (command.get("keyword") or "Expert-comptable").strip()
+            count = command.get("count") or 10
+
+            # Use pre-supplied leads only if explicitly passed; otherwise run live Scraper.py
+            incoming_leads = command.get("leads")
+            if isinstance(incoming_leads, list) and len(incoming_leads) > 0:
+                leads = incoming_leads
+            else:
+                leads = run_scraper_hunt(command)
+
+            real_count = sum(
+                1 for row in leads
+                if isinstance(row, dict) and row.get("source") != "fallback-sample"
+            )
+            msg_text = (
+                f"Bhai, {city} mein '{keyword}' ({count}) hunt complete: "
+                f"{len(leads)} leads mile ({real_count} live)."
+            )
 
             write_firebase(
                 "results",
@@ -147,7 +206,7 @@ if isinstance(command, dict) and command.get("status") == "new":
                 },
             )
             write_firebase("commands", {**command, "status": "done"})
-            st.write("✅ Hunt sync complete")
+            st.write(f"✅ {msg_text}")
 
         else:
             msg_text = f"Bhai, unknown command type: {cmd_type}"
