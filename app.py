@@ -9,7 +9,8 @@ st.set_page_config(page_title="Salamum Bot - Backend", layout="centered")
 st.title("🤖 Salamum Bot - Backend ON Ha")
 st.write("Ye backend ha, ye Firebase ko sun raha ha...")
 
-# --- 1. KEYS - Streamlit Secrets Se ---
+# --- 1. KEYS & MODEL - Streamlit Secrets Se ---
+MODEL_NAME = "openai/gpt-oss-120b"
 FIREBASE_URL = st.secrets["FIREBASE_URL"].rstrip("/")
 
 raw_groq_keys = [
@@ -30,76 +31,66 @@ if "groq_index" not in st.session_state:
     st.session_state.groq_index = 0
 
 
-def get_groq_key():
-    key = GROQ_KEYS[st.session_state.groq_index % len(GROQ_KEYS)]
-    st.session_state.groq_index += 1
-    return key
+def build_key_attempt_order():
+    """Start from current rotation index and cover all keys in order."""
+    total = len(GROQ_KEYS)
+    start = st.session_state.groq_index % total
+    ordered = [(start + i) % total for i in range(total)]
+    # Advance starting pointer for next command
+    st.session_state.groq_index = (start + 1) % total
+    return ordered
 
 
-def fetch_available_models(api_key):
-    try:
-        r = requests.get(
-            "https://api.groq.com/openai/v1/models",
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=15,
-        )
-        r.raise_for_status()
-        items = r.json().get("data", [])
-        model_ids = [m.get("id") for m in items if m.get("id")]
-        # Prefer chat/instant/versatile models first
-        preferred = sorted(
-            model_ids,
-            key=lambda mid: (
-                0 if "instant" in mid else
-                1 if "versatile" in mid else
-                2 if "llama" in mid else
-                3
-            ),
-        )
-        return preferred
-    except Exception:
-        return []
+def call_groq_single_key(api_key, prompt_text):
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": MODEL_NAME,
+        "messages": [{"role": "user", "content": prompt_text}],
+        "temperature": 0.7,
+    }
+    r = requests.post(url, headers=headers, json=payload, timeout=25)
+    if not r.ok:
+        detail = ""
+        try:
+            detail = r.json().get("error", {}).get("message", r.text[:200])
+        except Exception:
+            detail = r.text[:200]
+        raise RuntimeError(f"HTTP {r.status_code}: {detail}")
+
+    data = r.json()
+    choices = data.get("choices") or []
+    content = ""
+    if choices:
+        msg = choices[0].get("message") or {}
+        content = (msg.get("content") or "").strip()
+
+    if not content:
+        raise RuntimeError("Empty response received from Groq")
+
+    return content
 
 
 def groq_brain(prompt_text):
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    last_error = "Unknown Groq error"
+    attempt_indices = build_key_attempt_order()
+    errors = []
 
-    for _ in range(len(GROQ_KEYS)):
-        api_key = get_groq_key()
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
+    for idx in attempt_indices:
+        key_label = f"GROQ_KEY_{idx + 1}"
+        api_key = GROQ_KEYS[idx]
+        try:
+            reply = call_groq_single_key(api_key, prompt_text)
+            # Keep pointer right after the key that succeeded
+            st.session_state.groq_index = (idx + 1) % len(GROQ_KEYS)
+            return reply
+        except Exception as e:
+            errors.append(f"{key_label} -> {e}")
+            continue
 
-        models_to_try = fetch_available_models(api_key)
-        if not models_to_try:
-            models_to_try = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]
-
-        for model_name in models_to_try[:5]:
-            payload = {
-                "model": model_name,
-                "messages": [{"role": "user", "content": prompt_text}],
-                "temperature": 0.7,
-            }
-            try:
-                r = requests.post(url, headers=headers, json=payload, timeout=25)
-                if r.status_code in (400, 404):
-                    detail = ""
-                    try:
-                        detail = r.json().get("error", {}).get("message", r.text[:180])
-                    except Exception:
-                        detail = r.text[:180]
-                    last_error = f"{r.status_code} on '{model_name}': {detail}"
-                    continue
-
-                r.raise_for_status()
-                res_json = r.json()
-                return res_json["choices"][0]["message"]["content"].strip()
-            except Exception as e:
-                last_error = f"Groq Error ({model_name}): {e}"
-
-    return f"Groq Error: {last_error}"
+    return "Groq Error (all keys failed): " + " | ".join(errors)
 
 
 def send_email(to_email, subject, body):
@@ -140,7 +131,7 @@ def write_firebase(path, data):
 
 
 # --- 2. MAIN LOOP - Ghanti Sunne Wala ---
-st.write("🔔 Firebase ko sun raha hun...")
+st.write(f"🔔 Firebase ko sun raha hun... (Model: `{MODEL_NAME}`)")
 status_box = st.empty()
 
 command = read_firebase("commands")
@@ -164,6 +155,7 @@ if isinstance(command, dict) and command.get("status") == "new":
                 "status": "done",
                 "type": "chat",
                 "commandId": cmd_id,
+                "model": MODEL_NAME,
                 "reply": reply_text,
                 "message": reply_text,
                 "time": int(time.time() * 1000),
@@ -183,6 +175,7 @@ if isinstance(command, dict) and command.get("status") == "new":
             "status": "done",
             "type": "hunt",
             "commandId": cmd_id,
+            "model": MODEL_NAME,
             "reply": msg_text,
             "message": msg_text,
             "time": int(time.time() * 1000),
@@ -214,6 +207,7 @@ if isinstance(command, dict) and command.get("status") == "new":
                 "status": "done",
                 "type": "send_email",
                 "commandId": cmd_id,
+                "model": MODEL_NAME,
                 "email_sent": ok,
                 "to": to_email,
                 "reply": status_msg,
@@ -233,6 +227,7 @@ if isinstance(command, dict) and command.get("status") == "new":
                 "status": "done",
                 "type": cmd_type or "unknown",
                 "commandId": cmd_id,
+                "model": MODEL_NAME,
                 "reply": unknown_msg,
                 "message": unknown_msg,
                 "time": int(time.time() * 1000),
