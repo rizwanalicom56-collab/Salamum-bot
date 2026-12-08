@@ -136,5 +136,5 @@ else:
     st.write("10 sec baad phir check karunga")
 
 # Auto refresh - har 10 sec baad phir check karega
-time.sleep(10)
+time.sleep(2)
 st.rerun()
