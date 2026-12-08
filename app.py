@@ -38,21 +38,37 @@ def get_groq_key():
 
 def groq_brain(prompt_text):
     url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {get_groq_key()}",
-        "Content-Type": "application/json",
-    }
-    data = {
-        "model": "llama-3.1-8b-instant",
-        "messages": [{"role": "user", "content": prompt_text}],
-    }
-    try:
-        r = requests.post(url, headers=headers, json=data, timeout=25)
-        r.raise_for_status()
-        res_json = r.json()
-        return res_json["choices"][0]["message"]["content"].strip()
-    except Exception as e:
-        return f"Groq Error: {e}"
+    models_to_try = [
+        "llama-3.1-8b-instant",
+        "llama-3.3-70b-versatile",
+        "gemma2-9b-it",
+    ]
+    last_error = "Unknown Groq error"
+
+    for _ in range(len(GROQ_KEYS)):
+        api_key = get_groq_key()
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+
+        for model_name in models_to_try:
+            payload = {
+                "model": model_name,
+                "messages": [{"role": "user", "content": prompt_text}],
+            }
+            try:
+                r = requests.post(url, headers=headers, json=payload, timeout=25)
+                if r.status_code == 404:
+                    last_error = f"404 on model '{model_name}': {r.text[:200]}"
+                    continue
+                r.raise_for_status()
+                res_json = r.json()
+                return res_json["choices"][0]["message"]["content"].strip()
+            except Exception as e:
+                last_error = f"Groq Error ({model_name}): {e}"
+
+    return f"Groq Error: {last_error}"
 
 
 def send_email(to_email, subject, body):
