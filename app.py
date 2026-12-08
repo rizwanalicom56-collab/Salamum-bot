@@ -1,11 +1,10 @@
-# Salamum Bot - Backend
+# Salamum Bot - Backend - Updated Version
 # Frontend = HTML, Bridge = Firebase, Backend = Streamlit, Brain = Groq
 
 import streamlit as st
 import requests
 import time
 import smtplib
-import json
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
@@ -13,17 +12,17 @@ st.set_page_config(page_title="Salamum Bot - Backend", layout="centered")
 st.title("🤖 Salamum Bot - Backend ON Ha")
 st.write("Ye backend ha, ye Firebase ko sun raha ha...")
 
-# --- 1. APNI KEYS YAHAN DALO ---
-# Ye keys Streamlit ke Secrets me dalna, yahan direct mat likhna
+# --- 1. KEYS - Streamlit Secrets Se ---
+# Keys yahan direct mat likhna, sirf Secrets me dalna
 
-FIREBASE_URL = st.secrets["FIREBASE_URL"]  # Jese: https://salamum-bot-default-rtdb.firebaseio.com
+FIREBASE_URL = st.secrets["FIREBASE_URL"]
 GROQ_KEYS = [
     st.secrets["GROQ_KEY_1"],
     st.secrets["GROQ_KEY_2"],
     st.secrets["GROQ_KEY_3"],
 ]
-GMAIL_USER = st.secrets["GMAIL_USER"]  # salamum.official@gmail.com
-GMAIL_APP_PASS = st.secrets["GMAIL_APP_PASS"]  # 16 wala password
+GMAIL_USER = st.secrets["GMAIL_USER"]
+GMAIL_APP_PASS = st.secrets["GMAIL_APP_PASS"]
 
 # Groq rotation ke liye counter
 if "groq_index" not in st.session_state:
@@ -36,7 +35,7 @@ def get_groq_key():
     return key
 
 def groq_brain(prompt_text):
-    # Ye Groq ka dimagh ha, email likhne ke liye
+    # Groq ka dimagh, email likhne ke liye
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
         "Authorization": f"Bearer {get_groq_key()}",
@@ -93,7 +92,9 @@ st.write("🔔 Firebase ko sun raha hun...")
 status_box = st.empty()
 command = read_firebase("commands")
 
-if command and command.get("status") == "new":
+# FIXED LINE - Pehle check karo dict ha ya nahi, warna error aayega
+# Agar commands me "test" string ha to ignore karo
+if isinstance(command, dict) and command.get("status") == "new":
     st.success(f"Kaam aa gaya! Type: {command.get('type')}")
     
     # Agar Hunt ka hukam ha
@@ -110,7 +111,7 @@ if command and command.get("status") == "new":
         }
         write_firebase("results", result)
         # Command ko done kar do taake dobara na chale
-        write_firebase("commands/status", "done")
+        write_firebase("commands", {"status": "done"})
         st.write("✅ Hunt ho gaya, result Firebase me daal diya")
 
     # Agar Email ka hukam ha
@@ -122,11 +123,17 @@ if command and command.get("status") == "new":
         email_body = groq_brain(prompt)
         ok = send_email(to_email, f"Question pour {firm} - Salamum", email_body)
         write_firebase("results", {"status": "done", "email_sent": ok, "to": to_email})
-        write_firebase("commands/status", "done")
+        write_firebase("commands", {"status": "done"})
         st.write(f"✅ Email bhej di: {ok}")
 
+    else:
+        st.warning("Pata nahi ye kis type ka kaam ha, ignore kar raha hun")
+        write_firebase("commands", {"status": "done"})
+
 else:
-    status_box.info("Koi naya kaam nahi ha, wait kar raha hun... 10 sec baad phir check karunga")
+    # Agar command dict nahi ha ya status new nahi ha
+    status_box.info(f"Current commands: {command} - Koi naya kaam nahi ha, wait kar raha hun...")
+    st.write("10 sec baad phir check karunga")
 
 # Auto refresh - har 10 sec baad phir check karega
 time.sleep(10)
